@@ -60,7 +60,7 @@ internal sealed class MainForm : Form
     readonly Button baselineButton = new() { Text = "Проверить без стратегии", AutoSize = true, Height = 34 };
     readonly Button stopButton = new() { Text = "Стоп", AutoSize = true, Height = 34, Enabled = false };
     readonly Button runButton = new() { Text = "Запустить выбранную", AutoSize = true, Height = 34 };
-    readonly Button stopZapretButton = new() { Text = "Остановить winws", AutoSize = true, Height = 34 };
+    readonly Button stopZapretButton = new() { Text = "Остановить winws / winws2", AutoSize = true, Height = 34 };
     readonly Button publicIpButton = new() { Text = "Проверить мой IP", AutoSize = true, Height = 34 };
     readonly Label status = new() { AutoSize = true, Text = "Готово", Padding = new Padding(8) };
     readonly NumericUpDown timeout = new() { Minimum = 2, Maximum = 30, Width = 55 };
@@ -666,7 +666,7 @@ internal sealed class MainForm : Form
     {
         try
         {
-            return Regex.IsMatch(File.ReadAllText(path), "start\\s+\"[^\"]+\"\\s+/min\\s+\"%BIN%winws\\.exe\"", RegexOptions.IgnoreCase);
+            return Regex.IsMatch(File.ReadAllText(path), "start\\s+\"[^\"]+\"\\s+/min\\s+\"%BIN%winws2?\\.exe\"", RegexOptions.IgnoreCase);
         }
         catch (IOException) { return false; }
         catch (UnauthorizedAccessException) { return false; }
@@ -1135,7 +1135,7 @@ internal sealed class MainForm : Form
     bool ValidateReady()
     {
         WriteListText(Path.Combine(listsDir, "check_lists.txt"), string.Join(Environment.NewLine, domains.Lines));
-        if (!File.Exists(Path.Combine(root, "bin", "winws.exe"))) { MessageBox.Show("Не найден bin\\winws.exe. Положите программу в корень сборки Flowseal."); return false; }
+        if (!File.Exists(Path.Combine(root, "bin", "winws.exe")) && !File.Exists(Path.Combine(root, "bin", "winws2.exe"))) { MessageBox.Show("Не найден bin\\winws.exe или bin\\winws2.exe. Положите программу в корень сборки Flowseal."); return false; }
         if (strategies.Items.Count == 0 || GetProbeTargets().Count == 0) { MessageBox.Show("Нет стратегий или корректных целей."); return false; }
         if (ServiceRunning("zapret")) { MessageBox.Show("Служба zapret запущена. Сначала удалите/остановите её через service.bat, иначе тест будет недостоверным.", "Конфликт", MessageBoxButtons.OK, MessageBoxIcon.Warning); return false; }
         return true;
@@ -1144,17 +1144,19 @@ internal sealed class MainForm : Form
     async Task<bool> StartStrategyAsync(string bat, CancellationToken token)
     {
         await StopOwnedAsync();
-        var before = Process.GetProcessesByName("winws").Select(p => p.Id).ToHashSet();
+        string processName = Regex.IsMatch(File.ReadAllText(bat), @"%BIN%winws2\.exe", RegexOptions.IgnoreCase) ? "winws2" : "winws";
+        if (!File.Exists(Path.Combine(root, "bin", processName + ".exe"))) { Log($"Не найден bin\\{processName}.exe для {Path.GetFileName(bat)}."); return false; }
+        var before = Process.GetProcessesByName(processName).Select(p => p.Id).ToHashSet();
         var psi = new ProcessStartInfo("cmd.exe", $"/d /c \"\"{bat}\"\"") { WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden };
         psi.Environment["NO_UPDATE_CHECK"] = "1";
         using var p = Process.Start(psi);
         if (p is null) { Log("Не удалось запустить BAT."); return false; }
         await p.WaitForExitAsync(token).WaitAsync(TimeSpan.FromSeconds(12), token);
         await Task.Delay(350, token);
-        var added = Process.GetProcessesByName("winws").Where(x => !before.Contains(x.Id)).Select(x => x.Id).ToArray();
+        var added = Process.GetProcessesByName(processName).Where(x => !before.Contains(x.Id)).Select(x => x.Id).ToArray();
         ownedPids.AddRange(added);
-        if (added.Length == 0) { Log("winws.exe не появился после запуска."); return false; }
-        Log($"Запущен winws PID: {string.Join(", ", added)}"); return true;
+        if (added.Length == 0) { Log($"{processName}.exe не появился после запуска."); return false; }
+        Log($"Запущен {processName} PID: {string.Join(", ", added)}"); return true;
     }
 
     static string CheckTypeName(ServiceCheckKind kind) => kind switch
@@ -1288,8 +1290,8 @@ internal sealed class MainForm : Form
 
     async Task StopAllWinwsAsync()
     {
-        foreach (var p in Process.GetProcessesByName("winws")) try { p.Kill(true); await p.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(3)); } catch { }
-        ownedPids.Clear(); Log("Все процессы winws остановлены.");
+        foreach (var p in new[] { "winws", "winws2" }.SelectMany(Process.GetProcessesByName)) try { p.Kill(true); await p.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(3)); } catch { }
+        ownedPids.Clear(); Log("Все процессы winws и winws2 остановлены.");
     }
 
     void ApplySettings()
